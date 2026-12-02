@@ -25,9 +25,8 @@ tools/*/Results/
 # Tool I/O JSON logs written during a Synera run
 tools/*/*_output.json
 
-# Synera API runtime outputs (same pattern as tools/)
-synera_api/*/Results/
-synera_api/*/*_output.json
+# Synera API — local server, not part of the committed codebase
+synera_api/
 
 # synera_run developer scratch folder (not part of the agent)
 synera_run/
