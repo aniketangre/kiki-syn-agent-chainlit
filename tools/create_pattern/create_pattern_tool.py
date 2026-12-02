@@ -21,6 +21,7 @@ Folder structure:
             pattern_image.png
 """
 
+import base64
 import copy
 import json
 import os
@@ -28,6 +29,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import requests as _requests
 from dotenv import load_dotenv
 from langchain_core.tools import tool
 
@@ -52,7 +54,8 @@ RESULTS_DIR = str(TOOL_DIR / "Results")
 
 # Read SYNERA_EXE from .env (or fall back to expecting it on PATH)
 load_dotenv()
-SYNERA_EXE = os.environ.get("SYNERA_EXE", "syneraheadless.exe")
+SYNERA_EXE     = os.environ.get("SYNERA_EXE", "syneraheadless.exe")
+SYNERA_API_URL = os.environ.get("SYNERA_API_URL", "").rstrip("/")
 
 
 # ---------------------------------------------------------------------------
@@ -94,6 +97,35 @@ def create_pattern(
         and the file paths to geometry.step and pattern_image.png.
     """
 
+    # --- API path ---
+    if SYNERA_API_URL:
+        try:
+            resp = _requests.post(
+                f"{SYNERA_API_URL}/create_pattern",
+                json={
+                    "pattern_type": pattern_type,
+                    "u_spacing":    u_spacing,
+                    "v_spacing":    v_spacing,
+                    "u_size":       u_size,
+                    "v_size":       v_size,
+                },
+                timeout=120,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if data.get("image_b64"):
+                os.makedirs(RESULTS_DIR, exist_ok=True)
+                img_path = Path(RESULTS_DIR) / "pattern_image.png"
+                img_path.write_bytes(base64.b64decode(data.pop("image_b64")))
+                data["exports"] = {
+                    "geometry":      str(Path(RESULTS_DIR) / "geometry.step"),
+                    "pattern_image": str(img_path),
+                }
+            return json.dumps(data, indent=2)
+        except Exception as e:
+            return json.dumps({"success": False, "error": f"Synera API error: {e}"})
+
+    # --- Local path (fallback when SYNERA_API_URL is not set) ---
     # Step 1: Load the input template.
     # The template already has the correct Synera JSON structure with defaults.
     with open(TEMPLATE_FILE, encoding="utf-8") as f:

@@ -16,7 +16,31 @@ from typing import Optional
 import chainlit as cl
 import chainlit.data as cl_data
 from chainlit.data.sql_alchemy import SQLAlchemyDataLayer
+from chainlit.data.storage_clients.gcs import GCSStorageClient
 from langchain_core.messages import AIMessage, ToolMessage
+
+
+class _FlatDataLayer(SQLAlchemyDataLayer):
+    """SQLAlchemy data layer that forces assistant/user messages to be top-level.
+
+    Chainlit wraps every on_message call in an ephemeral 'run' step and nests
+    all messages under it as children (parentId = run.id). That run step is never
+    persisted to DB, so on reload the child messages have dangling parentIds and
+    Chainlit hides them. Forcing parentId=None at write time makes every
+    conversational message top-level, so they always appear on reload.
+    """
+
+    _FLAT_TYPES = {"assistant_message", "user_message"}
+
+    async def create_step(self, step_dict: dict):
+        if step_dict.get("type") in self._FLAT_TYPES:
+            step_dict = {**step_dict, "parentId": None}
+        return await super().create_step(step_dict)
+
+    async def update_step(self, step_dict: dict):
+        if step_dict.get("type") in self._FLAT_TYPES:
+            step_dict = {**step_dict, "parentId": None}
+        return await super().update_step(step_dict)
 
 from agent import (
     cancel,
@@ -34,7 +58,22 @@ _PG_ASYNC_URI = os.environ.get("POSTGRES_URI", "").replace(
     "postgresql://", "postgresql+asyncpg://"
 )
 if _PG_ASYNC_URI:
-    cl_data._data_layer = SQLAlchemyDataLayer(conninfo=_PG_ASYNC_URI)
+    _gcs_storage = None
+    _gcs_bucket   = os.environ.get("GCS_BUCKET_NAME")
+    _gcs_project  = os.environ.get("GCS_PROJECT_ID")
+    _gcs_email    = os.environ.get("GCS_CLIENT_EMAIL")
+    _gcs_key      = os.environ.get("GCS_PRIVATE_KEY")
+    if _gcs_bucket and _gcs_project and _gcs_email and _gcs_key:
+        _gcs_storage = GCSStorageClient(
+            bucket_name=_gcs_bucket,
+            project_id=_gcs_project,
+            client_email=_gcs_email,
+            private_key=_gcs_key,
+        )
+    cl_data._data_layer = _FlatDataLayer(
+        conninfo=_PG_ASYNC_URI,
+        storage_provider=_gcs_storage,
+    )
 
 _ROOT       = Path(__file__).parent
 _IMAGES_DIR = _ROOT / "images"
@@ -64,7 +103,7 @@ def _describe_tool(name: str, args: dict) -> str:
             f"I'll reconstruct a **{cell}** lattice in Synera — "
             f"volume fraction **{vf}**, rotation {rot}."
         )
-if name == "create_pattern":
+    if name == "create_pattern":
         labels = {0: "Curved Beam", 1: "Glass Sponge 1", 2: "Glass Sponge 2"}
         pt = labels.get(args.get("pattern_type", 1), "surface pattern")
         return f"I'll create a **{pt}** surface pattern in Synera."
@@ -133,15 +172,17 @@ def _get_pending_tool(thread_id: str) -> list[dict] | None:
 
 async def _stream_response(
     thread_id: str, user_message: str, msg: cl.Message
-) -> tuple[list[str], bool]:
+) -> tuple[list[str], bool, str]:
     """
     Run stream_tokens() in a background thread, forwarding each token to the
-    Chainlit message. Returns (png_paths, streamed_any).
-    streamed_any is True if at least one visible text token was forwarded.
+    Chainlit message. Returns (png_paths, streamed_any, accumulated_text).
+    accumulated_text holds the full streamed content so it can be explicitly
+    written to msg.content before update() — ensuring DB persistence on reload.
     """
     q: queue.Queue = queue.Queue()
     png_paths: list[str] = []
     streamed_any = False
+    accumulated: list[str] = []
 
     def _producer():
         for item in stream_tokens(thread_id, user_message):
@@ -164,12 +205,14 @@ async def _stream_response(
 
         if token_or_msg == "__error__":
             await msg.stream_token(f"\n\nError: {node}")
+            accumulated.append(f"\n\nError: {node}")
             break
         elif isinstance(token_or_msg, str):
             # Skip any stray routing JSON that slips through
             if '{"next"' in token_or_msg:
                 continue
             await msg.stream_token(token_or_msg)
+            accumulated.append(token_or_msg)
             streamed_any = True
         elif isinstance(token_or_msg, ToolMessage):
             try:
@@ -185,7 +228,7 @@ async def _stream_response(
             except (json.JSONDecodeError, AttributeError, TypeError):
                 pass
 
-    return png_paths, streamed_any
+    return png_paths, streamed_any, "".join(accumulated)
 
 
 # ---------------------------------------------------------------------------
@@ -218,14 +261,15 @@ async def _resume_and_reply() -> None:
         await cl.Message(content=f"Error resuming agent: {e}").send()
         return
 
-    reply_msg = cl.Message(content=reply or "")
     image_paths = _save_image(png_paths, thread_id)
-    if image_paths:
-        reply_msg.elements = [
-            cl.Image(path=str(p), name=f"result_{i}", display="inline")
-            for i, p in enumerate(image_paths)
-        ]
-    await reply_msg.send()
+    if reply or image_paths:
+        reply_msg = cl.Message(content=reply or "")
+        if image_paths:
+            reply_msg.elements = [
+                cl.Image(path=str(p), name=f"result_{i}", display="inline")
+                for i, p in enumerate(image_paths)
+            ]
+        await reply_msg.send()
 
     if next_interrupt:
         pending_tools = _get_pending_tool(thread_id)
@@ -313,7 +357,7 @@ async def on_chat_start():
         content=(
             "## Synera AI\n"
             "Conversational 3D geometry assistant powered by LangGraph.\n\n"
-            "Describe what you want to design — lattice structures, spheres, or surface patterns "
+            "Describe what you want to design — lattice structures or surface patterns "
             "— and I'll run the Synera workflow automatically. "
             "Use the quick-start suggestions above, or type your own request."
         )
@@ -347,11 +391,13 @@ async def on_message(message: cl.Message):
     config     = {"configurable": {"thread_id": thread_id}}
     pre_count  = len(graph.get_state(config).values.get("messages", []))
 
-    # Stream the agent response
+    # Stream the agent response.
+    # Do NOT call send() yet — stream_token() auto-sends on its first token.
+    # This prevents an empty DB row when the agent routes to a sub-graph
+    # (kiki/synera/knowledge) and produces no streamed tokens to the parent.
     reply_msg = cl.Message(content="")
-    await reply_msg.send()
 
-    png_paths, streamed_any = await _stream_response(thread_id, message.content, reply_msg)
+    png_paths, streamed_any, streamed_text = await _stream_response(thread_id, message.content, reply_msg)
 
     # Attach any images produced by Synera tools (non-HITL path)
     image_paths = _save_image(png_paths, thread_id)
@@ -361,13 +407,17 @@ async def on_message(message: cl.Message):
             for i, p in enumerate(image_paths)
         ]
 
-    # Sub-graph tokens (kiki, synera, knowledge) don't reach the parent stream.
-    # Only use the state fallback when nothing was streamed, and restrict the
-    # scan to messages produced in this turn (post pre_count) to avoid
-    # accidentally surfacing replies from earlier turns.
-    if not streamed_any:
+    if streamed_any:
+        # stream_token() already auto-sent the message; set content explicitly
+        # so the DB record has the full text and is visible on reload.
+        reply_msg.content = streamed_text
+        await reply_msg.update()
+    else:
+        # Sub-graph tokens (kiki, synera, knowledge) don't reach the parent stream.
+        # Scan graph state for the agent's reply from this turn.
         state    = graph.get_state(config)
         new_msgs = state.values.get("messages", [])[pre_count:]
+        fallback_content = ""
         for m in reversed(new_msgs):
             if isinstance(m, AIMessage) and not m.tool_calls:
                 content = m.content
@@ -377,10 +427,15 @@ async def on_message(message: cl.Message):
                         if isinstance(b, dict) and b.get("type") == "text"
                     )
                 if content:
-                    reply_msg.content = content
+                    fallback_content = content
                     break
 
-    await reply_msg.update()
+        if fallback_content:
+            # First send with real content — no empty DB row.
+            reply_msg.content = fallback_content
+            await reply_msg.send()
+        # else: nothing to show (HITL will send its own confirmation message)
+        # — skip send entirely so no empty row is written to the steps table.
 
     # Check for HITL interrupt and show confirmation buttons
     pending_tools = _get_pending_tool(thread_id)

@@ -2,6 +2,7 @@
 # Secrets — never commit
 # =============================================================================
 .env
+agentic-ai-*.json
 
 # =============================================================================
 # Python
@@ -24,12 +25,15 @@ tools/*/Results/
 # Tool I/O JSON logs written during a Synera run
 tools/*/*_output.json
 
-# synera_run developer scratch outputs
-synera_run/output.json
-synera_run/test_output.json
+# Synera API runtime outputs (same pattern as tools/)
+synera_api/*/Results/
+synera_api/*/*_output.json
 
-# PDFs in synera_run (reference material, not source code)
-synera_run/*.pdf
+# synera_run developer scratch folder (not part of the agent)
+synera_run/
+
+# archive — old agent versions superseded by agent.py
+archive/
 
 # =============================================================================
 # Generated images from Synera tool runs (saved by app.py)
@@ -60,6 +64,11 @@ tools/rag_search/documents/*.pdf
 # =============================================================================
 backup.sql
 *.sql
+
+# =============================================================================
+# Chainlit — auto-generated locale files (come from the chainlit package)
+# =============================================================================
+.chainlit/translations/
 
 # =============================================================================
 # Claude Code — machine-specific files, not project config

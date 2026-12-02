@@ -178,7 +178,8 @@ with psycopg.connect(POSTGRES_URI) as conn:
             "page"        INT,
             "language"    TEXT,
             "forId"       TEXT,
-            "mime"        TEXT
+            "mime"        TEXT,
+            "props"       JSONB
         )
     """)
     conn.execute("""

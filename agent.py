@@ -52,6 +52,7 @@ from langgraph.types import Command
 from pydantic import BaseModel
 from typing_extensions import TypedDict
 
+# from tools.create_sphere.create_sphere_tool import create_sphere  # detached — kept for reference
 from tools.create_pattern.create_pattern_tool import create_pattern
 from tools.reconstruct_lattice.reconstruct_lattice_tool import reconstruct_lattice
 from tools.kiki_recommend.kiki_recommend_tool import kiki_recommend
@@ -645,19 +646,6 @@ def _process_result(result: dict, config: dict, pre_count: int = 0) -> tuple[str
 # ---------------------------------------------------------------------------
 # Public chat interface
 # ---------------------------------------------------------------------------
-
-def stream_chat(thread_id: str, user_message: str):
-    """Yield graph update chunks for streaming UI rendering."""
-    config = {"configurable": {"thread_id": thread_id}}
-    try:
-        yield from graph.stream(
-            {"messages": [HumanMessage(content=user_message)]},
-            config=config,
-            stream_mode="updates",
-        )
-    except Exception as e:
-        yield {"error": str(e)}
-
 
 def stream_tokens(thread_id: str, user_message: str):
     """Yield (token_or_message, node_name) tuples for token-by-token streaming."""

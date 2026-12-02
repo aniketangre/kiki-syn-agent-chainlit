@@ -9,7 +9,6 @@ Describe what you want in plain language — the agent routes your request to th
 - **Recommend a lattice** — "Recommend a lattice for an elderly patient weighing 70 kg"
 - **Reconstruct a lattice** — "Reconstruct a GYR lattice with 30% volume fraction"
 - **Create a surface pattern** — "Create a Glass Sponge surface pattern"
-- **Create a sphere** — "Create a sphere with radius 5"
 - **Ask questions** — "What is the difference between GYR and BCC lattices?"
 
 ## How it works
