@@ -18,8 +18,7 @@ COPY tools/ tools/
 COPY config/ config/
 COPY scripts/ scripts/
 
-# Cloud Run injects PORT; Chainlit must bind to 0.0.0.0
-ENV PORT=8080
-EXPOSE 8080
+ENV PORT=8000
+EXPOSE 8000
 
 CMD ["sh", "-c", "chainlit run app.py --host 0.0.0.0 --port $PORT"]
